@@ -406,6 +406,20 @@ const DICTS={
   payMethod:['对公转账','微信支付','支付宝','现金','承兑汇票'],
   followMethod:['电话','微信','邮件','上门拜访','线上会议','方案演示'],
 };
+const RPT_MONTHLY=[
+  {m:'7 月',first:180000,rep:60000},{m:'8 月',first:220000,rep:90000},{m:'9 月',first:150000,rep:120000},
+  {m:'10 月',first:260000,rep:80000},{m:'11 月',first:210000,rep:140000},
+];
+const RPT_LOST=[
+  {reason:'被竞品抢走',count:5,amount:420000,color:'#dc2626'},
+  {reason:'预算不足',count:3,amount:260000,color:'#d97706'},
+  {reason:'客户无需求',count:2,amount:150000,color:'#2563eb'},
+  {reason:'联系方式无效',count:1,amount:60000,color:'#9ca3af'},
+];
+const RPT_TEAM=[
+  {user:'U2',first:120000,rep:90000},{user:'U1',first:0,rep:130000},
+  {user:'U4',first:60000,rep:35000},{user:'U3',first:0,rep:0},
+];
 const LEADS=[
   {id:'L001',name:'智造科技 CRM 选型咨询',company:'杭州智造科技有限公司',contact:'刘建国',phone:'138-5712-3344',email:'liujg@zzkj.cn',
    source:'官网表单',region:'华东',industry:'制造业',level:'A',status:'pool',owner:null,dept:null,protected:false,
@@ -760,7 +774,7 @@ const M={page:'todo',stack:[],params:{},todoTab:'all',poolTab:'pool',poolLevel:'
   custScope:'mine',custKw:'',custLevel:'all',custTab:'info',oppTab:'info',oppKw:'',oppScope:'all',
   followKw:'',followScope:'all',followMethod:'all',leadTab:'info',ruleOpen:false};
 const TABS=[{id:'todo',name:'待办',icon:'check'},{id:'opps',name:'商机',icon:'opp'},{id:'pool',name:'线索',icon:'pool'},
-  {id:'customers',name:'客户',icon:'customer'},{id:'mine',name:'我的',icon:'user1'}];
+  {id:'customers',name:'客户',icon:'customer'},{id:'reports',name:'报表',icon:'report'},{id:'mine',name:'我的',icon:'user1'}];
 
 function lvTag(lv){ return !lv||lv==='none'?'<span class="m-lv none">-</span>':`<span class="m-lv ${lv}">${lv}</span>`; }
 function srcTag(s){ const m={'官网表单':'primary','展会':'purple','转介绍':'success','广告投放':'info','陌拜':'gray','老客户复购':'warning'}; return `<span class="m-tag ${m[s]||'gray'}">${esc(s)}</span>`; }
@@ -801,7 +815,7 @@ function back(){ const p=M.stack.pop(); if(p){ M.page=p.page; M.params=p.params;
    ============================================================ */
 function renderBar(){
   const sub=M.page==='customer'||M.page==='opp'||M.page==='lead'||M.page==='followups';
-  const titles={todo:'待办任务',opps:'商机看板',pool:'线索池',customers:'客户',followups:'跟进记录',mine:'我的',
+  const titles={todo:'待办任务',opps:'商机看板',pool:'线索池',customers:'客户',reports:'报表看板',followups:'跟进记录',mine:'我的',
     customer:byId(CUSTOMERS,M.params.id)?.name||'客户详情',opp:byId(OPPS,M.params.id)?.name||'商机详情',
     lead:byId(LEADS,M.params.id)?.name||'线索详情'};
   $('#mBar').innerHTML=`${sub?`<button class="m-back" onclick="back()">${ic('arrowLeft')}</button>`:''}
@@ -826,7 +840,7 @@ function renderTab(){
 function render(){
   renderBar(); renderTab();
   const fn={todo:renderTodo,opps:renderOpps,pool:renderPool,customers:renderCustomers,customer:renderCustomer,
-    opp:renderOpp,followups:renderFollowups,lead:renderLead,mine:renderMine}[M.page];
+    opp:renderOpp,reports:renderReportsM,followups:renderFollowups,lead:renderLead,mine:renderMine}[M.page];
   $('#mView').innerHTML=fn?fn():emptyBox('页面未实现');
 }
 function setUser(id){ State.user=id; M.stack=[]; M.page='todo'; M.params={};
@@ -1969,6 +1983,130 @@ function saveFollowM(customerId,leadId,followId){
   closeSheet();
   toast('跟进已记录',next?`已自动生成待办：<b>${fmtDate(next)}</b> 跟进回访`:'未填写下次跟进时间，不生成待办','success');
   render();
+}
+
+/* ============================================================
+   报表看板（独立 Tab，6 Tab 之一）
+   ============================================================ */
+function renderReportsM(){
+  const u=me();
+  const opps=visibleOpps();
+  const oppIds=new Set(opps.map(o=>o.id));
+  const recs=RECEIVABLES.filter(r=>!r.cancelled&&oppIds.has(r.opp));
+  const monthRecs=recs.filter(r=>{const d=new Date(r.date);return d.getFullYear()===NOW.getFullYear()&&d.getMonth()===NOW.getMonth();});
+  const received=sum(monthRecs,r=>r.amount);
+  const firstAmt=sum(monthRecs.filter(r=>byId(OPPS,r.opp).firstOrder),r=>r.amount);
+  const repAmt=received-firstAmt;
+  const tg=myTarget(),rate=tg&&tg.amount?Math.round(received/tg.amount*100):0;
+  const firstTg=TARGETS.find(t=>t.owner===u.id&&t.type==='first');
+  const repTg=TARGETS.find(t=>t.owner===u.id&&t.type==='repurchase');
+  const won=opps.filter(o=>o.status==='won').length,lost=opps.filter(o=>o.status==='lost').length;
+  const winRate=(won+lost)?Math.round(won/(won+lost)*100):0;
+  const pid=byId(DEPTS,u.dept)?.pipeline||'P1';
+  const stages=stagesOf(pid).filter(s=>!s.won&&!s.lost);
+  const funnel=stages.map((s,i)=>{
+    const list=opps.filter(o=>o.stage===s.id&&o.status==='open');
+    const prev=stages[i-1]?opps.filter(o=>o.stage===stages[i-1].id&&o.status==='open').length:list.length;
+    return {name:s.name,rate:s.rate,count:list.length,amount:sum(list,o=>oppAmount(o)),
+      weighted:sum(list,o=>oppAmount(o)*o.winRate/100),conv:prev?Math.round(list.length/prev*100):100};
+  });
+  const maxCount=Math.max(1,...funnel.map(f=>f.count));
+  const months=RPT_MONTHLY.concat([{m:'12 月',first:firstAmt,rep:repAmt}]);
+  const maxMonth=Math.max(1,...months.map(m=>m.first+m.rep));
+  const lostTotal=sum(RPT_LOST,x=>x.count);
+  let acc=0;
+  const ringSegs=RPT_LOST.map(x=>{const len=x.count/lostTotal*100,seg={...x,offset:acc,len};acc+=len;return seg;});
+  const stayRows=stages.map(s=>{
+    const hs=STAGE_HIST.filter(h=>h.to===s.id&&oppIds.has(h.opp));
+    const days=hs.map(h=>daysBetween(h.enter,h.leave||NOW));
+    return {name:s.name,count:hs.length,avg:days.length?Math.round(sum(days,d=>d)/days.length):0,max:days.length?Math.max(...days):0};
+  });
+  const team=RPT_TEAM.map(t=>({name:byId(USERS,t.user)?.name||t.user,first:t.first,rep:t.rep,total:t.first+t.rep}))
+    .sort((a,b)=>b.total-a.total);
+  const maxTeam=Math.max(1,...team.map(t=>t.total));
+  return `
+  <div class="m-stats">
+    <div class="m-stat s"><div class="bar"></div><div class="l">${ic('money')}本月回款</div>
+      <div class="v">${fmtWan(received)}</div><div class="x">${monthRecs.length} 笔回款</div></div>
+    <div class="m-stat p"><div class="bar"></div><div class="l">${ic('target')}目标完成率</div>
+      <div class="v">${rate}<small>%</small></div>
+      <div class="m-prog ${rate>=100?'success':rate>=60?'':'warning'} mt8"><i style="width:${Math.min(100,rate)}%"></i></div>
+      <div class="x">总目标 ${fmtWan(tg?.amount||0)}</div></div>
+    <div class="m-stat u"><div class="bar"></div><div class="l">${ic('chart')}首单 / 复购</div>
+      <div class="v" style="font-size:17px">${fmtWan(firstAmt)}<small> / ${fmtWan(repAmt)}</small></div>
+      <div class="x">首单目标 ${fmtWan(firstTg?.amount||0)} · 复购 ${fmtWan(repTg?.amount||0)}</div></div>
+    <div class="m-stat w"><div class="bar"></div><div class="l">${ic('flag')}赢单率</div>
+      <div class="v">${winRate}<small>%</small></div><div class="x">赢单 ${won} · 输单 ${lost}</div></div>
+  </div>
+
+  <div class="m-sec">销售漏斗 · ${esc(byId(PIPELINES,pid).name)}</div>
+  <div class="m-card">
+    <div class="m-funnel">
+      ${funnel.map((f,i)=>`<div class="r"><div class="nm">${esc(f.name)}</div>
+        <div class="bw"><div class="b" style="width:${Math.max(8,Math.round(f.count/maxCount*100))}%">${f.count}</div></div>
+        <div class="cv">${f.count?fmtWan(f.amount):'-'} · ${f.conv}%</div></div>`).join('')}
+    </div>
+    <div class="fs12 sec mt12">加权合计 <b class="mono">${fmtWan(sum(funnel,f=>f.weighted))}</b></div>
+  </div>
+
+  <div class="m-sec">回款趋势（近 6 个月）</div>
+  <div class="m-card">
+    <div class="m-bars">
+      ${months.map(m=>{const total=m.first+m.rep,h=Math.round(total/maxMonth*100);
+        const repH=total?Math.round(m.rep/total*100):0;
+        return `<div class="c"><div class="v">${total?fmtWan(total):'-'}</div>
+          <div class="f" style="height:${Math.max(h,3)}%"><i style="height:${repH}%"></i></div>
+          <div class="l">${m.m}</div></div>`}).join('')}
+    </div>
+    <div class="row gap10 fs12 sec mt12">
+      <span class="row gap6"><i style="width:10px;height:10px;background:var(--primary);border-radius:2px;display:inline-block"></i>首单回款</span>
+      <span class="row gap6"><i style="width:10px;height:10px;background:var(--success);border-radius:2px;display:inline-block"></i>复购回款</span>
+    </div>
+    <div class="fs12 mt12">${ic('info')}业绩口径 = <b>回款金额</b>，按回款日期归属</div>
+  </div>
+
+  <div class="m-sec">输单原因分布</div>
+  <div class="m-card">
+    <div class="row gap10"><div style="flex:0 0 140px;text-align:center">
+      <svg width="140" height="140" viewBox="0 0 42 42">
+        <circle cx="21" cy="21" r="15.915" fill="none" stroke="#f3f4f6" stroke-width="6"></circle>
+        ${ringSegs.map(s=>`<circle cx="21" cy="21" r="15.915" fill="none" stroke="${s.color}" stroke-width="6"
+          stroke-dasharray="${s.len} ${100-s.len}" stroke-dashoffset="${25-s.offset}"></circle>`).join('')}
+        <text x="21" y="20" text-anchor="middle" font-size="7.5" font-weight="700" fill="#111827">${lostTotal}</text>
+        <text x="21" y="27" text-anchor="middle" font-size="3.5" fill="#6b7280">输单数</text>
+      </svg></div>
+      <div style="flex:1;min-width:0">
+        ${RPT_LOST.map(x=>`<div class="row gap8" style="align-items:flex-start;margin-bottom:8px">
+          <i style="width:10px;height:10px;background:${x.color};border-radius:2px;margin-top:4px;flex-shrink:0"></i>
+          <div style="flex:1;min-width:0">
+            <div class="fw6" style="font-size:12.5px;display:flex;justify-content:space-between">
+              <span>${esc(x.reason)}</span><span class="muted">${x.count} · ${fmtMoney(x.amount)}</span></div>
+            <div class="m-prog" style="margin-top:3px"><i style="width:${Math.round(x.count/lostTotal*100)}%;background:${x.color}"></i></div>
+          </div></div>`).join('')}
+      </div></div>
+  </div>
+
+  <div class="m-sec">团队回款排行（本月）</div>
+  <div class="m-card">
+    ${team.map((t,i)=>`<div style="margin-bottom:10px">
+      <div class="row gap8"><span class="m-tag ${i===0?'warning':'gray'}">${i+1}</span>
+        <span class="fw6" style="flex:1">${esc(t.name)}</span>
+        <span class="mono fw6">${fmtMoney(t.total)}</span></div>
+      <div class="m-prog" style="margin-top:4px"><i style="width:${Math.round(t.total/maxTeam*100)}%;background:${i===0?'var(--warning)':'var(--primary)'}"></i></div>
+      <div class="fs12 muted mt8">首单 ${fmtWan(t.first)} · 复购 ${fmtWan(t.rep)}</div></div>`).join('')}
+    <div class="fs12 mt12">${ic('info')}排名取本月回款金额，原型演示数据</div>
+  </div>
+
+  <div class="m-sec">阶段平均停留时长</div>
+  <div class="m-card tight">
+    ${stayRows.length?stayRows.map(r=>`<div class="m-item" style="cursor:default">
+      <div class="m-avatar ${r.avg>14?'danger':r.avg>7?'warn':'ok'}">${ic('clock')}</div>
+      <div class="m-item-main">
+        <div class="m-item-t">${esc(r.name)} ${r.avg>14?`<span class="m-tag danger">偏长</span>`:r.avg>7?`<span class="m-tag warning">关注</span>`:`<span class="m-tag success">正常</span>`}</div>
+        <div class="m-item-s">经过 ${r.count} 个商机 · 平均停留 <b>${r.avg}</b> 天 · 最长 ${r.max} 天</div>
+      </div></div>`).join(''):emptyBox('暂无阶段历史数据')}
+  </div>
+  `;
 }
 
 /* ============================================================
