@@ -757,9 +757,10 @@ function stagesOf(pid){ return STAGES.filter(s=>s.pipeline===pid).sort((a,b)=>a.
 const State={user:'U1'};
 const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const M={page:'todo',stack:[],params:{},todoTab:'all',poolTab:'pool',poolLevel:'all',
-  custScope:'mine',custKw:'',custLevel:'all',custTab:'info',oppTab:'info',ruleOpen:false};
-const TABS=[{id:'todo',name:'待办',icon:'check'},{id:'pool',name:'线索池',icon:'pool'},
-  {id:'customers',name:'客户',icon:'customer'},{id:'perf',name:'业绩',icon:'chart'},{id:'mine',name:'我的',icon:'user1'}];
+  custScope:'mine',custKw:'',custLevel:'all',custTab:'info',oppTab:'info',oppKw:'',oppScope:'all',
+  followKw:'',followScope:'all',followMethod:'all',leadTab:'info',ruleOpen:false};
+const TABS=[{id:'todo',name:'待办',icon:'check'},{id:'opps',name:'商机',icon:'opp'},{id:'pool',name:'线索',icon:'pool'},
+  {id:'customers',name:'客户',icon:'customer'},{id:'mine',name:'我的',icon:'user1'}];
 
 function lvTag(lv){ return !lv||lv==='none'?'<span class="m-lv none">-</span>':`<span class="m-lv ${lv}">${lv}</span>`; }
 function srcTag(s){ const m={'官网表单':'primary','展会':'purple','转介绍':'success','广告投放':'info','陌拜':'gray','老客户复购':'warning'}; return `<span class="m-tag ${m[s]||'gray'}">${esc(s)}</span>`; }
@@ -799,9 +800,10 @@ function back(){ const p=M.stack.pop(); if(p){ M.page=p.page; M.params=p.params;
    框架渲染
    ============================================================ */
 function renderBar(){
-  const sub=M.page==='customer'||M.page==='opp';
-  const titles={todo:'待办任务',pool:'线索池',customers:'客户',perf:'我的业绩',mine:'我的',
-    customer:byId(CUSTOMERS,M.params.id)?.name||'客户详情',opp:byId(OPPS,M.params.id)?.name||'商机详情'};
+  const sub=M.page==='customer'||M.page==='opp'||M.page==='lead'||M.page==='followups';
+  const titles={todo:'待办任务',opps:'商机看板',pool:'线索池',customers:'客户',followups:'跟进记录',mine:'我的',
+    customer:byId(CUSTOMERS,M.params.id)?.name||'客户详情',opp:byId(OPPS,M.params.id)?.name||'商机详情',
+    lead:byId(LEADS,M.params.id)?.name||'线索详情'};
   $('#mBar').innerHTML=`${sub?`<button class="m-back" onclick="back()">${ic('arrowLeft')}</button>`:''}
     <div class="m-title">${esc(titles[M.page]||'')}</div>
     <div class="m-right"><span class="m-chip" onclick="tab('mine')">${esc(me().name)} · ${esc(me().roleName)}</span></div>`;
@@ -823,8 +825,8 @@ function renderTab(){
 }
 function render(){
   renderBar(); renderTab();
-  const fn={todo:renderTodo,pool:renderPool,customers:renderCustomers,customer:renderCustomer,
-    opp:renderOpp,perf:renderPerf,mine:renderMine}[M.page];
+  const fn={todo:renderTodo,opps:renderOpps,pool:renderPool,customers:renderCustomers,customer:renderCustomer,
+    opp:renderOpp,followups:renderFollowups,lead:renderLead,mine:renderMine}[M.page];
   $('#mView').innerHTML=fn?fn():emptyBox('页面未实现');
 }
 function setUser(id){ State.user=id; M.stack=[]; M.page='todo'; M.params={};
@@ -900,7 +902,119 @@ function toggleTask(id){
 }
 
 /* ============================================================
-   页 2：线索池 + 抢单
+   页 2：商机列表 / 看板 / 漏斗（整合原业绩看板）
+   ============================================================ */
+function renderOpps(){
+  const u=me();
+  let all=visibleOpps();
+  const kw=M.oppKw.toLowerCase();
+  if(kw) all=all.filter(o=>{
+    const cn=byId(CUSTOMERS,o.customer)?.name||'';
+    return (o.name+cn).toLowerCase().includes(kw);
+  });
+  let scope=M.oppScope;
+  if(scope==='mine') all=all.filter(o=>o.owner===u.id);
+  else if(scope==='dept') all=all.filter(o=>byId(USERS,o.owner)?.dept===u.dept);
+  const open=all.filter(o=>o.status==='open');
+  const won=all.filter(o=>o.status==='won');
+  const lost=all.filter(o=>o.status==='lost');
+  const amount=sum(open,o=>oppAmount(o));
+  const weighted=sum(open,o=>oppAmount(o)*o.winRate/100);
+  const pid=byId(DEPTS,u.dept)?.pipeline||'P1';
+  const stages=stagesOf(pid).filter(s=>!s.won&&!s.lost);
+  const funnel=stages.map((s,i)=>{
+    const list=open.filter(o=>o.stage===s.id);
+    const prev=i?open.filter(o=>o.stage===stages[i-1].id).length:list.length;
+    return {name:s.name,count:list.length,amount:sum(list,o=>oppAmount(o)),conv:prev?Math.round(list.length/prev*100):100};
+  });
+  const maxC=Math.max(1,...funnel.map(f=>f.count));
+  const monthRecs=RECEIVABLES.filter(r=>{
+    if(r.cancelled) return false;
+    const d=new Date(r.date);
+    return d.getFullYear()===NOW.getFullYear()&&d.getMonth()===NOW.getMonth();
+  });
+  const monthReceived=sum(monthRecs,r=>r.amount);
+  const tg=myTarget(),rate=tg&&tg.amount?Math.round(monthReceived/tg.amount*100):0;
+  const winRate=(won.length+lost.length)?Math.round(won.length/(won.length+lost.length)*100):0;
+  const upcoming=open.slice().sort((a,b)=>new Date(a.expectedClose)-new Date(b.expectedClose)).slice(0,5);
+
+  return `
+  <div class="m-stats">
+    <div class="m-stat p"><div class="bar"></div><div class="l">${ic('opp')} 在跟商机</div>
+      <div class="v">${open.length}<small>个</small></div><div class="x">赢单 ${won.length} · 输单 ${lost.length} · 赢率 ${winRate}%</div></div>
+    <div class="m-stat u"><div class="bar"></div><div class="l">${ic('chart')} 在跟金额</div>
+      <div class="v">${fmtWan(amount)}</div><div class="x">加权预测 ${fmtWan(weighted)}</div></div>
+    <div class="m-stat s"><div class="bar"></div><div class="l">${ic('money')}本月回款</div>
+      <div class="v">${fmtWan(monthReceived)}</div><div class="x">${monthRecs.length} 笔回款</div></div>
+    <div class="m-stat w"><div class="bar"></div><div class="l">${ic('target')}目标完成率</div>
+      <div class="v">${rate}<small>%</small></div>
+      <div class="m-prog ${rate>=100?'success':rate>=60?'':'warning'} mt8"><i style="width:${Math.min(100,rate)}%"></i></div></div>
+  </div>
+
+  <div class="m-search">${ic('search')}
+    <input placeholder="搜索商机 / 客户" value="${esc(M.oppKw)}"
+      oninput="M.oppKw=this.value;render();const i=document.querySelector('.m-search input');i.focus();i.setSelectionRange(i.value.length,i.value.length)"></div>
+  <div class="m-seg">
+    <button class="${M.oppScope==='all'?'active':''}" onclick="M.oppScope='all';render()">全部 ${all.length}</button>
+    <button class="${M.oppScope==='mine'?'active':''}" onclick="M.oppScope='mine';render()">我的 ${all.filter(o=>o.owner===u.id).length}</button>
+    ${isManager()||isAdmin()?`<button class="${M.oppScope==='dept'?'active':''}" onclick="M.oppScope='dept';render()">部门 ${all.filter(o=>byId(USERS,o.owner)?.dept===u.dept).length}</button>`:''}
+  </div>
+
+  <div class="m-sec">${esc(byId(PIPELINES,pid).name)} · 漏斗</div>
+  <div class="m-card">
+    <div class="m-funnel">
+      ${funnel.map((f,i)=>`<div class="r"><div class="nm">${esc(f.name)}</div>
+        <div class="bw"><div class="b" style="width:${Math.max(10,Math.round(f.count/maxC*100))}%">${f.count}</div></div>
+        <div class="cv">${f.count?fmtWan(f.amount):'-'} · ${f.conv}%</div></div>`).join('')}
+    </div>
+    <div class="fs12 sec mt12">分母 = 当前处于该阶段的商机数；加权合计 <b class="mono">${fmtWan(weighted)}</b></div>
+  </div>
+
+  <div class="m-sec">即将成交 Top 5（按预计成交日升序）</div>
+  <div class="m-card tight">
+    ${upcoming.length?upcoming.map(o=>{const st=stageOf(o),r=oppReceivable(o),c=byId(CUSTOMERS,o.customer);
+      return `<div class="m-item" onclick="go('opp',{id:'${o.id}'})">
+        <div class="m-avatar">${esc(st.name.slice(0,1))}</div>
+        <div class="m-item-main">
+          <div class="m-item-t">${esc(o.name)} ${oppStTag(o.status)}</div>
+          <div class="m-item-s">${esc(c?.name||'-')} · ${esc(st.name)} · 赢率 ${o.winRate}%</div>
+          <div class="m-item-x">${fmtMoney(oppAmount(o))} · ${payTag(r.payStatus)} · 预计 ${fmtDate(o.expectedClose)}</div>
+        </div><span class="m-arrow">${ic('arrowRight')}</span></div>`}).join(''):emptyBox('暂无在跟商机')}
+  </div>
+
+  <div class="m-sec">全部商机（${open.length} 个跟进中）</div>
+  <div class="m-card tight">
+    ${open.length?open.slice().sort((a,b)=>{
+      const sa=stages.findIndex(s=>s.id===a.stage),sb=stages.findIndex(s=>s.id===b.stage);
+      return sa!==sb?sa-sb:new Date(a.expectedClose)-new Date(b.expectedClose);
+    }).map(o=>{const st=stageOf(o),c=byId(CUSTOMERS,o.customer),r=oppReceivable(o);
+      return `<div class="m-item" onclick="go('opp',{id:'${o.id}'})">
+        <div class="m-avatar">${esc(st.name.slice(0,1))}</div>
+        <div class="m-item-main">
+          <div class="m-item-t">${esc(o.name)}
+            <span class="m-tag ${st.won?'success':st.lost?'danger':'primary'}">${esc(st.name)}</span>
+            ${o.firstOrder?`<span class="m-tag success">首单</span>`:`<span class="m-tag warning">复购</span>`}</div>
+          <div class="m-item-s">${esc(c?.name||'-')} · 赢率 ${o.winRate}% · ${fmtMoney(oppAmount(o))}</div>
+          <div class="m-item-x">${payTag(r.payStatus)} · 预计 ${fmtDate(o.expectedClose)}${o.owner?` · ${esc(byId(USERS,o.owner)?.name||'-')}`:''}</div>
+        </div><span class="m-arrow">${ic('arrowRight')}</span></div>`}).join(''):emptyBox('没有符合条件的商机')}
+  </div>
+
+  ${won.length||lost.length?`<div class="m-sec">已关闭</div>
+  <div class="m-card tight">${[...won,...lost].map(o=>{const st=stageOf(o),c=byId(CUSTOMERS,o.customer);
+    return `<div class="m-item" onclick="go('opp',{id:'${o.id}'})">
+      <div class="m-avatar ${o.status==='won'?'ok':'danger'}">${o.status==='won'?ic('check'):ic('ban')}</div>
+      <div class="m-item-main">
+        <div class="m-item-t">${esc(o.name)} ${oppStTag(o.status)}</div>
+        <div class="m-item-s">${esc(c?.name||'-')} · ${fmtMoney(oppAmount(o))} · ${fmtDate(o.closeDate)}</div>
+        ${o.status==='lost'?`<div class="m-item-x t-danger">输单原因：${esc(o.lostReason||'-')}</div>`:''}
+      </div><span class="m-arrow">${ic('arrowRight')}</span></div>`}).join('')}</div>`:''}
+
+  <button class="m-fab" onclick="oppSheet('')">${ic('plus')}新建商机</button>
+  `;
+}
+
+/* ============================================================
+   页 3：线索池 + 抢单
    ============================================================ */
 function renderPool(){
   const u=me();
@@ -954,7 +1068,7 @@ function renderPool(){
       ${!inPool&&!l.firstFollow?`<div class="m-alert ${robbed&&h>24?'danger':'warning'} mt8">${ic('clock')}
         <div>${robbed?`抢单所得，<b>24 小时</b>内必须首次跟进（已过 ${Math.floor(h)} 小时）`:`已分配 ${Math.floor(h)} 小时未首跟，超过 4 小时将预警`}</div></div>`:''}
       <div class="row gap8 mt12">
-        <button class="m-btn sm default" onclick="leadSheet('${l.id}')">${ic('eye')}详情</button>
+        <button class="m-btn sm default" onclick="go('lead',{id:'${l.id}'})">${ic('eye')}详情</button>
         ${inPool?`<button class="m-btn sm ${r&&r.pass?'primary':'default'} ml-auto" onclick="robSheet('${l.id}')">${ic('zap')}抢单</button>`
           :`<button class="m-btn sm primary ml-auto" onclick="followSheet('','${l.id}')">${ic('follow')}写跟进</button>`}
       </div>
@@ -1079,6 +1193,68 @@ function doConvertM(leadId){
   toast('转化成功',`已创建客户、联系人与商机（${opp.firstOrder?'首单':'复购'}）`,'success');
   go('customer',{id:cust.id});
 }
+function customerSheet(id){
+  const u=me();
+  const c=id?byId(CUSTOMERS,id):null;
+  const body=`
+    ${c?`<div class="m-card"><div class="fs12 sec">编辑客户 · ${esc(c.name)}</div></div>`:''}
+    <div class="m-fi"><label>客户名称<span class="req">*</span></label>
+      <input class="m-input" id="csc_name" value="${esc(c?.name||'')}" placeholder="如：宁波恒力制造股份有限公司"></div>
+    <div class="m-fi"><label>客户类型<span class="req">*</span></label>
+      <div class="m-radio">
+        <label class="on" id="csc_b2b_lb"><input type="radio" name="csc_type" value="B2B" ${!c||c.type!=='B2C'?'checked':''} onchange="toggleCustTypeM()">企业（B2B）</label>
+        <label id="csc_b2c_lb"><input type="radio" name="csc_type" value="B2C" ${c?.type==='B2C'?'checked':''} onchange="toggleCustTypeM()">个人（B2C）</label>
+      </div></div>
+    <div class="m-fi"><label>行业</label>
+      <select class="m-select" id="csc_industry">${DICTS.industry.map(i=>`<option ${i===(c?.industry||'制造业')?'selected':''}>${i}</option>`).join('')}</select></div>
+    <div class="m-fi"><label>区域</label>
+      <select class="m-select" id="csc_region">${DICTS.region.map(r=>`<option ${r===(c?.region||'华东')?'selected':''}>${r}</option>`).join('')}</select></div>
+    <div class="m-fi"><label>规模</label>
+      <input class="m-input" id="csc_scale" value="${esc(c?.scale||'')}" placeholder="如：500-1000 人"></div>
+    <div class="m-fi"><label>官网（可选）</label>
+      <input class="m-input" id="csc_website" value="${esc(c?.website||'')}" placeholder="www.example.cn"></div>
+    <div class="m-fi"><label>地址（可选）</label>
+      <input class="m-input" id="csc_address" value="${esc(c?.address||'')}"></div>
+    <div class="m-fi"><label>联系人 · 手机</label>
+      <input class="m-input" id="csc_contact" placeholder="联系人姓名"></div>
+    <div class="m-fi"><label>&nbsp;</label>
+      <input class="m-input" id="csc_phone" placeholder="手机号"></div>
+    ${!c?`<div class="m-alert info">${ic('info')}<div>新建客户默认为你名下，等级 C 级（累计回款 < 30 万），由系统自动计算。</div></div>`:''}
+  `;
+  const foot=`<button class="m-btn default" onclick="closeSheet()">取消</button>
+    <button class="m-btn primary" onclick="doCustomerM('${id||''}')">${ic('check')}确认${c?'保存':'创建'}</button>`;
+  sheet({title:c?'编辑客户':'新建客户',sub:c?'':'移动端填写核心字段，更多字段在桌面端维护',body,foot});
+}
+function toggleCustTypeM(){
+  const t=document.querySelector('input[name="csc_type"]:checked')?.value||'B2B';
+  const w=$('#csc_b2b_lb'),p=$('#csc_b2c_lb');
+  if(w){w.className=t==='B2B'?'on':'';p.className=t==='B2C'?'on':'';}
+}
+function doCustomerM(id){
+  const name=$('#csc_name').value.trim(),type=document.querySelector('input[name="csc_type"]:checked')?.value||'B2B';
+  if(!name){ toast('校验失败','客户名称必填','error'); return; }
+  const u=me();
+  if(id){
+    const c=byId(CUSTOMERS,id);
+    c.name=name; c.type=type; c.industry=$('#csc_industry').value; c.region=$('#csc_region').value;
+    c.scale=$('#csc_scale').value.trim(); c.website=$('#csc_website').value.trim(); c.address=$('#csc_address').value.trim();
+    if(c.type==='B2B'&&!c.b2b.creditCode){ c.b2b={creditCode:'',mainBiz:c.industry||'',decisionMaker:'',annualRev:'',vendorLevel:'普通供应商'}; }
+    if(c.type==='B2C'){ c.b2c={ownerName:'',prefer:'',stores:'',channel:'',budget:''}; }
+    closeSheet(); toast('已保存客户',esc(name),'success'); render();
+  } else {
+    const cust={id:uid('C'),name,type,industry:$('#csc_industry').value,region:$('#csc_region').value,
+      scale:$('#csc_scale').value.trim(),address:$('#csc_address').value.trim(),website:$('#csc_website').value.trim(),
+      level:'C',levelReason:'auto',levelAuto:'C',owner:u.id,dept:u.dept,isPublic:false,publicTime:null,
+      lastFollow:new Date(NOW),created:new Date(NOW),fromLead:null,
+      b2b:type==='B2B'?{creditCode:'',mainBiz:'',decisionMaker:'',annualRev:'',vendorLevel:'普通供应商'}:{},
+      b2c:type==='B2C'?{ownerName:'',prefer:'',stores:'',channel:'',budget:''}:{}};
+    CUSTOMERS.unshift(cust);
+    const contactName=$('#csc_contact').value.trim(),phone=$('#csc_phone').value.trim();
+    if(contactName) CONTACTS.push({id:uid('CT'),customer:cust.id,name:contactName,title:'',phone,email:'',isKey:true,status:'active'});
+    closeSheet(); toast('客户已创建',esc(name),'success');
+    go('customer',{id:cust.id});
+  }
+}
 
 /* ============================================================
    页 3：客户列表 / 客户详情
@@ -1120,7 +1296,8 @@ function renderCustomers(){
         </div>
         <span class="m-arrow">${ic('arrowRight')}</span>
       </div>`}).join(''):emptyBox('没有符合条件的客户','调整筛选条件')}
-  </div>`;
+  </div>
+  ${isSales()||isManager()?`<button class="m-fab" onclick="customerSheet('')">${ic('plus')}新建客户</button>`:''}`;
 }
 function followItemM(f){
   const cust=f.customer?byId(CUSTOMERS,f.customer):null,opp=f.opp?byId(OPPS,f.opp):null,lead=f.lead?byId(LEADS,f.lead):null;
@@ -1795,82 +1972,158 @@ function saveFollowM(customerId,leadId,followId){
 }
 
 /* ============================================================
-   页 5：我的业绩
+   跟进记录独立页（时间线 + 筛选 + 搜索 + 权限边界）
    ============================================================ */
-const M_MONTHLY=[{m:'7月',first:180000,rep:60000},{m:'8月',first:220000,rep:90000},{m:'9月',first:150000,rep:120000},
-  {m:'10月',first:260000,rep:80000},{m:'11月',first:210000,rep:140000}];
-function renderPerf(){
+function renderFollowups(){
   const u=me();
-  const opps=visibleOpps(),ids=new Set(opps.map(o=>o.id));
-  const recs=RECEIVABLES.filter(r=>!r.cancelled&&ids.has(r.opp));
-  const monthRecs=recs.filter(r=>{const d=new Date(r.date);return d.getFullYear()===NOW.getFullYear()&&d.getMonth()===NOW.getMonth();});
-  const received=sum(monthRecs,r=>r.amount);
-  const firstAmt=sum(monthRecs.filter(r=>byId(OPPS,r.opp).firstOrder),r=>r.amount);
-  const repAmt=received-firstAmt;
-  const tg=myTarget(),rate=tg&&tg.amount?Math.round(received/tg.amount*100):0;
-  const won=opps.filter(o=>o.status==='won').length,lost=opps.filter(o=>o.status==='lost').length;
-  const winRate=(won+lost)?Math.round(won/(won+lost)*100):0;
-  const pid=byId(DEPTS,u.dept)?.pipeline||'P1';
-  const stages=stagesOf(pid).filter(s=>!s.won&&!s.lost);
-  const funnel=stages.map((s,i)=>{
-    const list=opps.filter(o=>o.stage===s.id&&o.status==='open');
-    const prev=i?opps.filter(o=>o.stage===stages[i-1].id&&o.status==='open').length:list.length;
-    return {name:s.name,count:list.length,amount:sum(list,o=>oppAmount(o)),conv:prev?Math.round(list.length/prev*100):100};
-  });
-  const maxC=Math.max(1,...funnel.map(f=>f.count));
-  const months=M_MONTHLY.concat([{m:'12月',first:firstAmt,rep:repAmt}]);
-  const maxM=Math.max(1,...months.map(m=>m.first+m.rep));
-  const tops=opps.filter(o=>o.status==='open').slice().sort((a,b)=>new Date(a.expectedClose)-new Date(b.expectedClose)).slice(0,5);
+  let list=visibleFollowups().slice();
+  const audit=isManager()||isAdmin();
+  const kw=M.followKw.toLowerCase();
+  list=list.filter(x=>{
+    if(M.followScope==='customer'&&!x.customer) return false;
+    if(M.followScope==='opp'&&!x.opp) return false;
+    if(M.followScope==='lead'&&!x.lead) return false;
+    if(M.followMethod!=='all'&&x.method!==M.followMethod) return false;
+    if(kw){
+      const c=x.customer?byId(CUSTOMERS,x.customer)?.name||'':'';
+      const o=x.opp?byId(OPPS,x.opp)?.name||'':'';
+      const l=x.lead?byId(LEADS,x.lead)?.name||'':'';
+      return (x.content+c+o+l).toLowerCase().includes(kw);
+    }
+    return true;
+  }).sort((a,b)=>new Date(b.followTime)-new Date(a.followTime));
+  const mineList=list.filter(x=>x.creator===u.id);
+  const monthList=list.filter(x=>{const d=new Date(x.followTime);return d.getFullYear()===NOW.getFullYear()&&d.getMonth()===NOW.getMonth();});
+  const visit=monthList.filter(x=>x.method==='上门拜访').length;
+  const due=list.filter(x=>x.nextFollow&&daysBetween(NOW,x.nextFollow)<=0&&!x.deleted);
+  const overdue=list.filter(x=>x.nextFollow&&daysBetween(NOW,x.nextFollow)<0);
+  const noPerm=list.filter(x=>!canEditFollowup(x)&&!x.deleted);
+  const D_ALL=['全部方式',...DICTS.followMethod];
   return `
   <div class="m-stats">
-    <div class="m-stat s"><div class="bar"></div><div class="l">${ic('money')}本月回款</div>
-      <div class="v">${fmtWan(received)}</div><div class="x">${monthRecs.length} 笔回款记录</div></div>
-    <div class="m-stat p"><div class="bar"></div><div class="l">${ic('target')}目标完成率</div>
-      <div class="v">${rate}<small>%</small></div>
-      <div class="m-prog ${rate>=100?'success':rate>=60?'':'warning'} mt8"><i style="width:${Math.min(100,rate)}%"></i></div>
-      <div class="x">目标 ${fmtWan(tg?tg.amount:0)}</div></div>
-    <div class="m-stat u"><div class="bar"></div><div class="l">${ic('chart')}首单 / 复购</div>
-      <div class="v" style="font-size:17px">${fmtWan(firstAmt)}<small> / ${fmtWan(repAmt)}</small></div>
-      <div class="x">分别统计与设目标</div></div>
-    <div class="m-stat w"><div class="bar"></div><div class="l">${ic('flag')}赢单率</div>
-      <div class="v">${winRate}<small>%</small></div><div class="x">赢单 ${won} · 输单 ${lost}</div></div>
+    <div class="m-stat p"><div class="bar"></div><div class="l">${ic('follow')} 可见跟进</div>
+      <div class="v">${list.length}<small>条</small></div><div class="x">你写的 ${mineList.length} · ${u.roleName} 视角</div></div>
+    <div class="m-stat s"><div class="bar"></div><div class="l">${ic('calendar')} 本月跟进</div>
+      <div class="v">${monthList.length}<small>条</small></div><div class="x">上门拜访 ${visit} 次</div></div>
+    <div class="m-stat w"><div class="bar"></div><div class="l">${ic('clock')} 今日/逾期</div>
+      <div class="v ${due.length?'t-warning':''}">${due.length}<small>条</small></div><div class="x">其中已逾期 ${overdue.length}</div></div>
+    <div class="m-stat u"><div class="bar"></div><div class="l">${ic('lock')} 无修改权限</div>
+      <div class="v">${noPerm.length}<small>条</small></div><div class="x">销售改自己 / 主管改下属</div></div>
   </div>
 
-  <div class="m-sec">待跟进商机 Top</div>
-  <div class="m-card tight">
-    ${tops.length?tops.map(o=>`<div class="m-item" onclick="go('opp',{id:'${o.id}'})">
-      <div class="m-avatar">${esc(stageOf(o).name.slice(0,1))}</div>
-      <div class="m-item-main">
-        <div class="m-item-t">${esc(o.name)}</div>
-        <div class="m-item-s">${esc(byId(CUSTOMERS,o.customer)?.name||'-')} · ${esc(stageOf(o).name)} · 赢率 ${o.winRate}%</div>
-        <div class="m-item-x">${fmtMoney(oppAmount(o))} · 预计成交 ${fmtDate(o.expectedClose)}</div>
-      </div><span class="m-arrow">${ic('arrowRight')}</span></div>`).join(''):emptyBox('暂无在跟商机')}
+  <div class="m-search">${ic('search')}
+    <input placeholder="搜索跟进内容 / 客户 / 商机 / 线索" value="${esc(M.followKw)}"
+      oninput="M.followKw=this.value;render();const i=document.querySelector('.m-search input');i.focus();i.setSelectionRange(i.value.length,i.value.length)"></div>
+  <div class="m-seg">
+    ${[['all','全部',list.length],['customer','客户',list.filter(x=>x.customer).length],
+      ['opp','商机',list.filter(x=>x.opp).length],['lead','线索',list.filter(x=>x.lead).length]].map(([k,n,c])=>
+      `<button class="${M.followScope===k?'active':''}" onclick="M.followScope='${k}';render()">${n} ${c}</button>`).join('')}
+  </div>
+  <div class="m-chips">
+    ${D_ALL.map(m=>`<span class="m-chip ${M.followMethod===m?'active':''}" onclick="M.followMethod='${m}';render()">${m}</span>`).join('')}
   </div>
 
-  <div class="m-sec">我的漏斗（${esc(byId(PIPELINES,pid).name)}）</div>
   <div class="m-card">
-    <div class="m-funnel">
-      ${funnel.map(f=>`<div class="r"><div class="nm">${esc(f.name)}</div>
-        <div class="bw"><div class="b" style="width:${Math.max(10,Math.round(f.count/maxC*100))}%">${f.count}</div></div>
-        <div class="cv">${f.conv}%</div></div>`).join('')}
-    </div>
-    <div class="fs12 sec mt12">分母 = 当前处于该阶段的商机数；加权金额合计 <b class="mono">${fmtMoney(sum(opps.filter(o=>o.status==='open'),o=>oppAmount(o)*o.winRate/100))}</b></div>
+    ${list.length?`<div class="m-tl">${list.map(f=>followItemM(f)).join('')}</div>`:emptyBox('没有符合条件的跟进记录','调整筛选条件，或写一条新跟进')}
   </div>
 
-  <div class="m-sec">回款趋势（近 6 个月）</div>
+  <button class="m-fab" onclick="followSheet('')">${ic('plus')}写跟进</button>
+  `;
+}
+
+/* ============================================================
+   线索详情独立页（从 sheet 升级）
+   ============================================================ */
+function renderLead(){
+  const l=byId(LEADS,M.params.id);
+  if(!l) return emptyBox('线索不存在','可能已被回收/无效化');
+  const u=me();
+  const logs=LEAD_LOGS.filter(x=>x.lead===l.id).sort((a,b)=>new Date(b.time)-new Date(a.time));
+  const inPool=l.status==='pool';
+  const owned=l.owner===u.id;
+  const days=daysBetween(u.join,NOW);
+  const firstFus=FOLLOWUPS.filter(f=>!f.deleted&&f.lead===l.id).sort((a,b)=>new Date(b.followTime)-new Date(a.followTime));
+  const score=l.scorings&&l.scorings.length?l.scorings:null;
+  const tab=M.leadTab;
+  const bodyFmt=owned&&!l.firstFollow?`<div class="m-alert ${hoursBetween(l.assignTime||l.created,NOW)>24?'danger':'warning'}">${ic('clock')}
+    <div><div class="t">${l.assignTime?`已分配给你 ${Math.floor(hoursBetween(l.assignTime,NOW))} 小时`:`你刚抢到线索`}，尚未首次跟进</div>
+    抢单所得 <b>24 小时</b>未首跟会自动退回线索池并通知主管。</div></div>`:'';
+  return `
   <div class="m-card">
-    <div class="m-bars">
-      ${months.map(m=>{const total=m.first+m.rep,h=Math.round(total/maxM*100),repH=total?Math.round(m.rep/total*100):0;
-        return `<div class="c"><div class="v">${total?fmtWan(total):'-'}</div>
-          <div class="f" style="height:${Math.max(h,3)}%"><i style="height:${repH}%"></i></div>
-          <div class="l">${m.m}</div></div>`}).join('')}
+    <div class="row between gap8"><div class="fw6" style="font-size:16px;line-height:1.4">${esc(l.name)}</div>${lvTag(l.level)}</div>
+    <div class="fs13 sec mt8">${ic('building')} ${esc(l.company)}</div>
+    <div class="fs13 sec mt8">${ic('user1')} ${esc(l.contact)} · ${ic('phone')} ${tel(l.phone)}</div>
+    ${l.email?`<div class="fs13 sec mt8">${ic('mail')} ${esc(l.email)}</div>`:''}
+    <div class="row wrap gap6 mt8">${srcTag(l.source)}${stTag(l.status)}
+      ${l.protected?`<span class="m-tag primary">${ic('lock')}protected</span>`:''}
+      ${l.owner&&!inPool?`<span class="m-tag gray">归属 ${esc(byId(USERS,l.owner)?.name||'-')}</span>`:''}</div>
+    <div class="m-stats c3 mt12" style="margin-bottom:0">
+      <div class="m-stat p"><div class="bar"></div><div class="l">来源</div><div class="v" style="font-size:14px">${esc(l.source||'-')}</div></div>
+      <div class="m-stat s"><div class="bar"></div><div class="l">进入时间</div><div class="v" style="font-size:14px">${fmtDate(l.created)}</div></div>
+      <div class="m-stat w"><div class="bar"></div><div class="l">状态</div><div class="v" style="font-size:14px">${esc({pool:'在池',pending:'已分配',following:'跟进中',converted:'已转化',invalid:'无效'}[l.status]||l.status)}</div></div>
     </div>
-    <div class="row gap10 fs12 sec mt12">
-      <span class="row gap6"><i style="width:10px;height:10px;background:var(--primary);border-radius:2px;display:inline-block"></i>首单回款</span>
-      <span class="row gap6"><i style="width:10px;height:10px;background:var(--success);border-radius:2px;display:inline-block"></i>复购回款</span>
+    ${bodyFmt}
+    <div class="row gap8 mt12">
+      ${inPool?isSales()?`<button class="m-btn sm primary" style="flex:1" onclick="robSheet('${l.id}')">${ic('zap')}抢单</button>`
+        :`<button class="m-btn sm primary" style="flex:1" disabled>${ic('zap')}仅销售可抢单</button>`
+        :owned||isManager()||isAdmin()?`
+          <button class="m-btn sm primary" style="flex:1" onclick="followSheet('','${l.id}')">${ic('follow')}写跟进</button>
+          ${l.status!=='converted'&&owned?`<button class="m-btn sm default" style="flex:1" onclick="convertSheet('${l.id}')">${ic('arrowRight')}转客户</button>`:''}`
+        :`<button class="m-btn sm default" style="flex:1" disabled>${ic('lock')}非你负责</button>`}
     </div>
   </div>
-  <div class="m-alert info">${ic('info')}<div>业绩口径 = <b>回款金额</b>（非成交金额），按回款日期归属；人员变更不追溯历史归属。</div></div>
+
+  ${inPool&&isSales()?(()=>{const r=robCheck(l);
+    return `<div class="m-alert ${r.pass?'success':'danger'}">${ic(r.pass?'check':'alert')}
+      <div><div class="t">${r.pass?'资格校验通过':'资格校验未通过'}</div>
+      ${r.pass?`${r.lvl} 级额度 ${r.used}/${r.limit}，入职 ${days} 天`:'见校验清单'}</div></div>`;})():''}
+
+  <div class="m-seg">
+    ${[['info','信息'],['score','打分'],['followups','跟进'],['logs','分配日志']].map(([k,n])=>
+      `<button class="${tab===k?'active':''}" onclick="M.leadTab='${k}';render()">${n}</button>`).join('')}
+  </div>
+
+  ${tab==='info'?`
+  <div class="m-card">
+    <div class="m-dl">
+      <div><div class="dt">线索来源</div><div class="dd">${esc(l.source||'-')}</div></div>
+      <div><div class="dt">线索等级</div><div class="dd">${l.level?l.level+' 级':'未评级（按 B 级计）'}</div></div>
+      <div><div class="dt">区域</div><div class="dd">${esc(l.region||'-')}</div></div>
+      <div><div class="dt">行业</div><div class="dd">${esc(l.industry||'-')}</div></div>
+      <div><div class="dt">负责人</div><div class="dd">${l.owner?esc(byId(USERS,l.owner).name):'未分配'}</div></div>
+      <div><div class="dt">分配时间</div><div class="dd ${l.assignTime?'':'empty'}">${l.assignTime?fmtDateTime(l.assignTime):'未分配'}</div></div>
+      <div><div class="dt">首次跟进</div><div class="dd ${l.firstFollow?'':'t-danger'}">${l.firstFollow?fmtDateTime(l.firstFollow):'未跟进'}</div></div>
+      <div><div class="dt">进入时间</div><div class="dd">${fmtDateTime(l.created)}</div></div>
+      <div class="full"><div class="dt">需求备注</div><div class="dd ${l.note?'':'empty'}" style="text-align:left">${esc(l.note||'未填写')}</div></div>
+    </div>
+  </div>`:''}
+
+  ${tab==='score'?`
+  <div class="m-card">
+    <div class="m-card-h"><div class="t">${ic('target')} 分配打分</div><div class="d">区域 60 + 行业 40，完全匹配</div></div>
+    ${score?`<div class="m-rules">${score.map((s,i)=>`
+      <div class="m-rule"><div class="n ${s.ok?'ok':'bad'}">${i+1}</div>
+      <div><div class="fw6">${esc(s.label||'匹配项')} <span class="m-tag ${s.ok?'success':'danger'}">+${s.score}</span></div>
+      <div class="sec fs12">${esc(s.msg||(s.ok?'完全匹配，加分':'不匹配，不得分'))}</div></div></div>`).join('')}
+      <div class="m-alert info mt12" style="margin-bottom:0">${ic('info')}
+        <div><div class="t">总分 ${score.reduce((a,b)=>a+(b.score||0),0)}</div>
+        最高分 100；0 分线索自动回到线索池，由销售抢单。</div></div></div>`
+      :`<div class="fs13 sec">该线索由主管<b>直接指派</b>，未走打分流程。</div>`}
+  </div>`:''}
+
+  ${tab==='followups'?`<div class="m-card">
+    ${firstFus.length?`<div class="m-tl">${firstFus.map(f=>followItemM(f)).join('')}</div>`:emptyBox('该线索暂无跟进记录','跟进结论决定后续转化方案')}
+  </div>`:''}
+
+  ${tab==='logs'?`<div class="m-card">
+    ${logs.length?`<div class="m-tl">${logs.map(x=>{
+      const tm={ASSIGNED:['主管指派','primary'],AUTO_ASSIGNED:['规则自动分配','info'],ROBBED:['销售抢单','purple'],
+        RECYCLED:['进入线索池','gray'],RECYCLED_FROM_ROBBED:['抢单超时退回','danger'],RECOVERED:['无效恢复','warning']};
+      const [tl,tc]=tm[x.type]||[x.type,'gray'];
+      return `<div class="m-tl-i"><div class="m-tl-h"><span class="t">${tl}</span><span class="m-tag ${tc}">${x.type}</span>
+        <span class="time">${fmtDateTime(x.time)}</span></div>
+        ${x.note?`<div class="m-tl-b">${esc(x.note)}</div>`:''}</div>`}).join('')}</div>`:emptyBox('暂无分配日志')}
+  </div>`:''}
   `;
 }
 
@@ -1911,6 +2164,21 @@ function renderMine(){
     </div>
     <div class="m-alert ${days>=7?'success':'warning'}" style="margin-bottom:0">${ic(days>=7?'check':'clock')}
       <div>${days>=7?`已入职 ${days} 天，满足抢单入职满 7 天要求`:`入职仅 ${days} 天，新人保护期内（还差 ${7-days} 天），暂不可抢单`}</div></div>
+  </div>
+
+  <div class="m-sec">快捷入口</div>
+  <div class="m-card tight">
+    ${[
+      {n:'跟进记录',d:'按时间线查所有跟进',i:'follow',p:'followups',c:'primary'},
+      {n:'商机看板',d:'漏斗 + 在跟商机 + 业绩',i:'opp',p:'opps',c:'purple'},
+      {n:'我的客户',d:'客户列表 + 公海',i:'customer',p:'customers',c:'success'},
+      {n:'线索池',d:'抢单 + 分配日志',i:'pool',p:'pool',c:'warning'},
+    ].map(x=>`<div class="m-item" onclick="tab('${x.p}')">
+      <div class="m-avatar" style="background:var(--${x.c}-light);color:var(--${x.c})">${ic(x.i)}</div>
+      <div class="m-item-main">
+        <div class="m-item-t">${esc(x.n)}</div>
+        <div class="m-item-s">${esc(x.d)}</div>
+      </div><span class="m-arrow">${ic('arrowRight')}</span></div>`).join('')}
   </div>
 
   <div class="m-sec">规则速查</div>
